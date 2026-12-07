@@ -3,7 +3,13 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { LastfmUserTopAlbum } from "@musicorum/lastfm/dist/types/packages/user";
 
-type ExtendedAlbum = LastfmUserTopAlbum & { matchedType?: 'lp' | 'ep' };
+type ExtendedAlbum = LastfmUserTopAlbum & {
+    matchedType?: 'lp' | 'ep';
+    matchConfidence?: 'exact' | 'normalized' | 'fuzzy';
+    aotyTitle?: string;
+    custom?: boolean;
+    customYear?: string;
+};
 import TopsterGrid from "@/components/TopsterGrid";
 import AlbumList from "@/components/AlbumList";
 import LoadingAnimation from "@/components/loading-animation";
@@ -31,6 +37,23 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { useTheme } from "next-themes";
+import AddAlbumDialog, { CustomAlbumInput } from "@/components/AddAlbumDialog";
+
+const CUSTOM_ALBUMS_KEY = "aotyhelper.customAlbums";
+
+const sameAlbum = (a: { name: string; artist: string }, b: { name: string; artist: string }) =>
+    a.name.toLowerCase() === b.name.toLowerCase() && a.artist.toLowerCase() === b.artist.toLowerCase();
+
+const toExtendedAlbum = (c: CustomAlbumInput): ExtendedAlbum => ({
+    name: c.name,
+    artist: { name: c.artist, url: "" },
+    images: c.imageUrl ? [{ size: "extralarge", url: c.imageUrl }] : [],
+    playCount: 0,
+    rank: 0,
+    matchedType: c.type,
+    custom: true,
+    customYear: c.year,
+} as ExtendedAlbum);
 
 interface AlbumsClientPageProps {
     username: string;
@@ -59,6 +82,45 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
             .then(data => setAvailableYears(data.years || []))
             .catch(err => console.error('Failed to fetch years:', err));
     }, []);
+
+    // Albums the user added by hand (kept in this browser only)
+    const [customAlbums, setCustomAlbums] = useState<CustomAlbumInput[]>([]);
+    const [customLoaded, setCustomLoaded] = useState(false);
+    const [showAddDialog, setShowAddDialog] = useState(false);
+
+    useEffect(() => {
+        try {
+            const saved = localStorage.getItem(CUSTOM_ALBUMS_KEY);
+            if (saved) setCustomAlbums(JSON.parse(saved));
+        } catch { /* unavailable or corrupt storage: start empty */ }
+        setCustomLoaded(true);
+    }, []);
+
+    useEffect(() => {
+        if (!customLoaded) return;
+        try {
+            localStorage.setItem(CUSTOM_ALBUMS_KEY, JSON.stringify(customAlbums));
+        } catch { /* storage unavailable: albums just won't persist */ }
+    }, [customAlbums, customLoaded]);
+
+    // Custom albums that belong to the selected year (all of them for "All Years")
+    const visibleCustomAlbums = customAlbums.filter(
+        c => selectedYear === 'all' || c.year === selectedYear
+    );
+
+    const handleAddCustomAlbum = (input: CustomAlbumInput): string | null => {
+        const exists = [...cachedAlbums, ...customAlbums.map(toExtendedAlbum)].some(
+            a => sameAlbum({ name: a.name, artist: a.artist.name }, { name: input.name, artist: input.artist })
+        );
+        if (exists) return `"${input.name}" by ${input.artist} is already in your list.`;
+        setCustomAlbums(prev => [...prev, input]);
+        return null;
+    };
+
+    const handleRemoveCustomAlbum = (input: CustomAlbumInput) => {
+        setCustomAlbums(prev => prev.filter(c => !(c.year === input.year && sameAlbum(c, input))));
+        setGridAlbums(prev => prev.map(a => (a?.custom && sameAlbum({ name: a.name, artist: a.artist.name }, input)) ? null : a));
+    };
 
     // Grid state
     const [gridSize, setGridSize] = useState<number>(initialLimit);
@@ -169,12 +231,15 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
 
     // Filter available albums based on current toggle state
     useEffect(() => {
+        const custom = visibleCustomAlbums.map(toExtendedAlbum);
+        const all = [...cachedAlbums, ...custom];
         if (includeEPs) {
-            setAvailableAlbums(cachedAlbums);
+            setAvailableAlbums(all);
         } else {
-            setAvailableAlbums(cachedAlbums.filter(a => a.matchedType === 'lp'));
+            setAvailableAlbums(all.filter(a => a.matchedType === 'lp'));
         }
-    }, [cachedAlbums, includeEPs]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [cachedAlbums, includeEPs, customAlbums, selectedYear]);
 
     // Fetch albums from API
     // Fetch albums from API
@@ -213,6 +278,11 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
             setGridAlbums(prevGrid =>
                 prevGrid.map(album => {
                     if (!album) return null;
+                    // Hand-added albums aren't in the API response; they stay as long
+                    // as they belong to the selected year.
+                    if (album.custom) {
+                        return selectedYear === 'all' || album.customYear === selectedYear ? album : null;
+                    }
                     const stillValid = (data.albums as ExtendedAlbum[]).some(
                         (a) => a.name === album.name && a.artist.name === album.artist.name
                     );
@@ -581,7 +651,11 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
                                     <Label htmlFor="include-eps" className="text-sm font-medium cursor-pointer">Include EPs</Label>
                                 </div>
 
-                                <Button onClick={handleExport} variant="outline" size="sm" className="ml-auto">
+                                <Button onClick={() => setShowAddDialog(true)} variant="outline" size="sm" className="ml-auto">
+                                    Add album
+                                </Button>
+
+                                <Button onClick={handleExport} variant="outline" size="sm">
                                     Export Image
                                 </Button>
                             </div>
@@ -624,6 +698,18 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
                         ) : null}
                     </DragOverlay>
                 </DndContext>
+            )}
+
+            {showAddDialog && (
+                <AddAlbumDialog
+                    defaultYear={selectedYear !== 'all' ? selectedYear : (availableYears[0] ?? String(new Date().getFullYear()))}
+                    years={availableYears.length > 0 ? availableYears : [String(new Date().getFullYear())]}
+                    includeEPs={includeEPs}
+                    customAlbums={customAlbums}
+                    onAdd={handleAddCustomAlbum}
+                    onRemove={handleRemoveCustomAlbum}
+                    onClose={() => setShowAddDialog(false)}
+                />
             )}
         </div>
     );
