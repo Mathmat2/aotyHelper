@@ -447,6 +447,9 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
         });
     };
 
+    // Whether the exported image shows grid numbers (on covers and in the list)
+    const [exportNumbers, setExportNumbers] = useState(true);
+
     // Export handler - Manual canvas approach to avoid lab() color issues
     const handleExport = async () => {
         try {
@@ -476,12 +479,29 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
             const cellSize = 200;
             const gridWidth = columns * cellSize;
             const gridHeight = rows * cellSize;
-            const listWidth = 400;
             const padding = 40;
+            const headerHeight = 50;
+            const gridTop = padding + headerHeight;
+            // One text line per column must fit within a cover's height
+            const lineHeight = Math.min(22, Math.floor((cellSize - 12) / columns));
+            const listFont = '14px sans-serif';
 
             const canvas = document.createElement('canvas');
+            const measure = canvas.getContext('2d');
+            if (!measure) return;
+
+            // Size the list to its longest line, within limits
+            measure.font = listFont;
+            const numberWidth = exportNumbers ? measure.measureText(`${gridSize}.`).width : 0;
+            const textOffset = exportNumbers ? numberWidth + 8 : 0;
+            const longest = Math.max(...filledAlbums.map(
+                ({ album }) => measure.measureText(`${album!.name} - ${album!.artist.name}`).width
+            ));
+            const listWidth = Math.ceil(Math.min(700, Math.max(300, textOffset + longest)));
+
+            // Resizing a canvas resets its context, so set the size before drawing
             canvas.width = gridWidth + listWidth + padding * 3;
-            canvas.height = Math.max(gridHeight, filledAlbums.length * 20 + 100) + padding * 2;
+            canvas.height = gridTop + gridHeight + padding;
 
             const ctx = canvas.getContext('2d');
             if (!ctx) return;
@@ -492,12 +512,12 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
 
             // Draw grid background
             ctx.fillStyle = gridBgColor;
-            ctx.fillRect(padding, padding, gridWidth, gridHeight);
+            ctx.fillRect(padding, gridTop, gridWidth, gridHeight);
 
             // Draw grid border
             ctx.strokeStyle = gridBorderColor;
             ctx.lineWidth = 4;
-            ctx.strokeRect(padding, padding, gridWidth, gridHeight);
+            ctx.strokeRect(padding, gridTop, gridWidth, gridHeight);
 
             // Draw grid cells and load images
             const imagePromises: Promise<void>[] = [];
@@ -507,7 +527,7 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
                 const row = Math.floor(i / columns);
                 const col = i % columns;
                 const x = padding + col * cellSize;
-                const y = padding + row * cellSize;
+                const y = gridTop + row * cellSize;
 
                 // Cell border
                 ctx.strokeStyle = cellBorderColor;
@@ -543,7 +563,7 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
             await Promise.all(imagePromises);
 
             // Draw rank badges AFTER images are loaded
-            albumPositions.forEach(({ x, y, index }) => {
+            if (exportNumbers) albumPositions.forEach(({ x, y, index }) => {
                 ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
                 ctx.fillRect(x + 5, y + 5, 30, 20);
                 ctx.fillStyle = '#ffffff';
@@ -551,31 +571,41 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
                 ctx.fillText((index + 1).toString(), x + 12, y + 19);
             });
 
-            // Draw album list
+            // Draw album list: one block per grid row, level with that row
             const listX = padding * 2 + gridWidth;
-            const listY = padding;
 
             ctx.fillStyle = textColor;
             ctx.font = 'bold 24px sans-serif';
-            ctx.fillText('Album List (Grid Position)', listX, listY + 30);
+            ctx.fillText('Album List', listX, padding + 30);
 
-            ctx.font = '14px sans-serif';
-            filledAlbums.forEach(({ album, index }, i) => {
-                const text = `${index + 1}. ${album!.name} - ${album!.artist.name}`;
-                const maxWidth = listWidth - 20;
-                let displayText = text;
+            ctx.font = listFont;
+            ctx.textBaseline = 'middle';
+            const maxWidth = listWidth - textOffset;
+            for (let row = 0; row < rows; row++) {
+                const rowAlbums = filledAlbums.filter(({ index }) => Math.floor(index / columns) === row);
+                const blockTop = gridTop + row * cellSize + (cellSize - rowAlbums.length * lineHeight) / 2;
 
-                // Truncate if too long
-                if (ctx.measureText(text).width > maxWidth) {
-                    while (ctx.measureText(displayText + '...').width > maxWidth && displayText.length > 0) {
-                        displayText = displayText.slice(0, -1);
+                rowAlbums.forEach(({ album, index }, i) => {
+                    const y = blockTop + i * lineHeight + lineHeight / 2;
+                    let text = `${album!.name} - ${album!.artist.name}`;
+
+                    // Truncate if too long
+                    if (ctx.measureText(text).width > maxWidth) {
+                        while (ctx.measureText(text + '...').width > maxWidth && text.length > 0) {
+                            text = text.slice(0, -1);
+                        }
+                        text += '...';
                     }
-                    displayText += '...';
-                }
 
-                ctx.fillStyle = textColor;
-                ctx.fillText(displayText, listX, listY + 70 + i * 20);
-            });
+                    if (exportNumbers) {
+                        // Right-aligned so the names start in the same column
+                        ctx.textAlign = 'right';
+                        ctx.fillText(`${index + 1}.`, listX + numberWidth, y);
+                        ctx.textAlign = 'left';
+                    }
+                    ctx.fillText(text, listX + textOffset, y);
+                });
+            }
 
             // Download
             const link = document.createElement('a');
@@ -669,6 +699,15 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
                                 <Button onClick={() => setShowAddDialog(true)} variant="outline" size="sm" className="ml-auto">
                                     Add album
                                 </Button>
+
+                                <div className="flex items-center space-x-2">
+                                    <Switch
+                                        id="export-numbers"
+                                        checked={exportNumbers}
+                                        onCheckedChange={setExportNumbers}
+                                    />
+                                    <Label htmlFor="export-numbers" className="text-sm font-medium cursor-pointer">Numbers in export</Label>
+                                </div>
 
                                 <Button onClick={handleExport} variant="outline" size="sm">
                                     Export Image
