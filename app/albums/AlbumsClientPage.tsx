@@ -491,10 +491,11 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
             const fontFamily = getComputedStyle(document.body).getPropertyValue('--font-geist-sans').trim() || 'sans-serif';
             const titleFont = `600 28px ${fontFamily}`;
             const listFont = `400 14px ${fontFamily}`;
+            const albumFont = `600 14px ${fontFamily}`;
             const badgeFont = `700 12px ${fontFamily}`;
             const names = filledAlbums.map(({ album }) => `${album!.name} - ${album!.artist.name}`);
             // Passing the text makes sure accented characters get their font files too
-            await Promise.all([titleFont, listFont, badgeFont].map(
+            await Promise.all([titleFont, albumFont, listFont, badgeFont].map(
                 font => document.fonts.load(font, `${title}${names.join('')}0123456789`)
             ));
 
@@ -521,10 +522,15 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
             measure.font = listFont;
             const numberWidth = exportNumbers ? measure.measureText(`${gridSize}.`).width : 0;
             const textOffset = exportNumbers ? numberWidth + 8 : 0;
-            const longest = Math.max(...names.map(name => measure.measureText(name).width));
-            measure.font = titleFont;
-            const titleWidth = measure.measureText(title).width;
-            const listWidth = Math.ceil(Math.min(700, Math.max(300, textOffset + longest, titleWidth)));
+            // List entries are the album name in semibold, then the artist in grey
+            const artistGap = 8;
+            const longest = Math.max(...filledAlbums.map(({ album }) => {
+                measure.font = albumFont;
+                const nameWidth = measure.measureText(album!.name).width;
+                measure.font = listFont;
+                return nameWidth + artistGap + measure.measureText(album!.artist.name).width;
+            }));
+            const listWidth = Math.ceil(Math.min(700, Math.max(300, textOffset + longest)));
 
             // Resizing a canvas resets its context, so set the size before drawing
             canvas.width = gridWidth + listWidth + padding * 3;
@@ -603,35 +609,51 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
 
             ctx.fillStyle = textColor;
             ctx.font = titleFont;
-            // The last argument squeezes an overlong name into the column
-            if (title) ctx.fillText(title, listX, padding + 30, listWidth);
+            // Centred over the whole image; the last argument squeezes an overlong name
+            if (title) {
+                ctx.textAlign = 'center';
+                ctx.fillText(title, canvas.width / 2, padding + 30, canvas.width - padding * 2);
+                ctx.textAlign = 'left';
+            }
 
-            ctx.font = listFont;
             ctx.textBaseline = 'middle';
             const maxWidth = listWidth - textOffset;
+            const artistColor = isDark ? '#999999' : '#666666';
+            // Shorten text with "..." until it fits, using the current font
+            const fit = (text: string, width: number) => {
+                if (ctx.measureText(text).width <= width) return text;
+                while (text.length > 0 && ctx.measureText(text + '...').width > width) {
+                    text = text.slice(0, -1);
+                }
+                return text + '...';
+            };
             for (let row = 0; row < rows; row++) {
                 const rowAlbums = filledAlbums.filter(({ index }) => Math.floor(index / columns) === row);
                 const blockTop = gridTop + row * cellSize + (cellSize - rowAlbums.length * lineHeight) / 2;
 
                 rowAlbums.forEach(({ album, index }, i) => {
                     const y = blockTop + i * lineHeight + lineHeight / 2;
-                    let text = `${album!.name} - ${album!.artist.name}`;
 
-                    // Truncate if too long
-                    if (ctx.measureText(text).width > maxWidth) {
-                        while (ctx.measureText(text + '...').width > maxWidth && text.length > 0) {
-                            text = text.slice(0, -1);
-                        }
-                        text += '...';
-                    }
-
+                    ctx.fillStyle = textColor;
+                    ctx.font = listFont;
                     if (exportNumbers) {
                         // Right-aligned so the names start in the same column
                         ctx.textAlign = 'right';
                         ctx.fillText(`${index + 1}.`, listX + numberWidth, y);
                         ctx.textAlign = 'left';
                     }
-                    ctx.fillText(text, listX + textOffset, y);
+
+                    ctx.font = albumFont;
+                    const name = fit(album!.name, maxWidth);
+                    ctx.fillText(name, listX + textOffset, y);
+                    const used = ctx.measureText(name).width + artistGap;
+
+                    // The artist gets whatever room the album name leaves
+                    ctx.font = listFont;
+                    ctx.fillStyle = artistColor;
+                    if (maxWidth - used > 30) {
+                        ctx.fillText(fit(album!.artist.name, maxWidth - used), listX + textOffset + used, y);
+                    }
                 });
             }
 
