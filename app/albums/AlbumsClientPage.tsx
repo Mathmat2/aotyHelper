@@ -450,6 +450,9 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
     // Whether the exported image shows grid numbers (on covers and in the list)
     const [exportNumbers, setExportNumbers] = useState(true);
 
+    // Last name given to an export, offered again next time
+    const [exportTitle, setExportTitle] = useState("My Topster");
+
     // Export handler - Manual canvas approach to avoid lab() color issues
     const handleExport = async () => {
         try {
@@ -470,6 +473,22 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
                 return;
             }
 
+            const answer = window.prompt("Name your list", exportTitle);
+            if (answer === null) return; // cancelled
+            const title = answer.trim();
+            setExportTitle(title);
+
+            // Use the app's own font (Geist); the canvas needs it loaded first
+            const fontFamily = getComputedStyle(document.body).getPropertyValue('--font-geist-sans').trim() || 'sans-serif';
+            const titleFont = `600 28px ${fontFamily}`;
+            const listFont = `400 14px ${fontFamily}`;
+            const badgeFont = `700 12px ${fontFamily}`;
+            const names = filledAlbums.map(({ album }) => `${album!.name} - ${album!.artist.name}`);
+            // Passing the text makes sure accented characters get their font files too
+            await Promise.all([titleFont, listFont, badgeFont].map(
+                font => document.fonts.load(font, `${title}${names.join('')}0123456789`)
+            ));
+
             // Calculate grid dimensions
             const sqrt = Math.sqrt(gridSize);
             const isSquare = Number.isInteger(sqrt);
@@ -480,11 +499,10 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
             const gridWidth = columns * cellSize;
             const gridHeight = rows * cellSize;
             const padding = 40;
-            const headerHeight = 50;
+            const headerHeight = title ? 50 : 0;
             const gridTop = padding + headerHeight;
             // One text line per column must fit within a cover's height
             const lineHeight = Math.min(22, Math.floor((cellSize - 12) / columns));
-            const listFont = '14px sans-serif';
 
             const canvas = document.createElement('canvas');
             const measure = canvas.getContext('2d');
@@ -494,10 +512,10 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
             measure.font = listFont;
             const numberWidth = exportNumbers ? measure.measureText(`${gridSize}.`).width : 0;
             const textOffset = exportNumbers ? numberWidth + 8 : 0;
-            const longest = Math.max(...filledAlbums.map(
-                ({ album }) => measure.measureText(`${album!.name} - ${album!.artist.name}`).width
-            ));
-            const listWidth = Math.ceil(Math.min(700, Math.max(300, textOffset + longest)));
+            const longest = Math.max(...names.map(name => measure.measureText(name).width));
+            measure.font = titleFont;
+            const titleWidth = measure.measureText(title).width;
+            const listWidth = Math.ceil(Math.min(700, Math.max(300, textOffset + longest, titleWidth)));
 
             // Resizing a canvas resets its context, so set the size before drawing
             canvas.width = gridWidth + listWidth + padding * 3;
@@ -567,7 +585,7 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
                 ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
                 ctx.fillRect(x + 5, y + 5, 30, 20);
                 ctx.fillStyle = '#ffffff';
-                ctx.font = 'bold 12px sans-serif';
+                ctx.font = badgeFont;
                 ctx.fillText((index + 1).toString(), x + 12, y + 19);
             });
 
@@ -575,8 +593,9 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
             const listX = padding * 2 + gridWidth;
 
             ctx.fillStyle = textColor;
-            ctx.font = 'bold 24px sans-serif';
-            ctx.fillText('Album List', listX, padding + 30);
+            ctx.font = titleFont;
+            // The last argument squeezes an overlong name into the column
+            if (title) ctx.fillText(title, listX, padding + 30, listWidth);
 
             ctx.font = listFont;
             ctx.textBaseline = 'middle';
@@ -609,7 +628,8 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
 
             // Download
             const link = document.createElement('a');
-            link.download = `topster-${gridSize}.png`;
+            const fileName = title.replace(/[\\/:*?"<>|]+/g, '-');
+            link.download = `${fileName || `topster-${gridSize}`}.png`;
             link.href = canvas.toDataURL('image/png');
             link.click();
 
