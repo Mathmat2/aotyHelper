@@ -666,7 +666,7 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
 
         } catch (error) {
             console.error("Export failed:", error);
-            alert("Export failed. Check console for details.");
+            alert(`Export failed: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`);
         }
     };
 
