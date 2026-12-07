@@ -230,6 +230,32 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
         };
     }, [resize, stopResizing]);
 
+    // The grid is saved in this browser, one per Last.fm user and period
+    const gridKey = `aotyhelper.grid:${username.toLowerCase()}:${selectedYear}`;
+    const [loadedGridKey, setLoadedGridKey] = useState<string | null>(null);
+
+    useEffect(() => {
+        let saved: (ExtendedAlbum | null)[] = [];
+        try {
+            const parsed = JSON.parse(localStorage.getItem(gridKey) ?? '[]');
+            if (Array.isArray(parsed)) saved = parsed;
+        } catch { /* unavailable or corrupt storage: start empty */ }
+        // Grow back to the saved size rather than cutting off placed albums
+        const size = saved.slice(gridSize).some(Boolean) ? saved.length : gridSize;
+        setGridSize(size);
+        setGridAlbums(Array.from({ length: size }, (_, i) => saved[i] ?? null));
+        setLoadedGridKey(gridKey);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [gridKey]);
+
+    useEffect(() => {
+        // Skip until this key's grid is loaded, so it isn't overwritten
+        if (loadedGridKey !== gridKey) return;
+        try {
+            localStorage.setItem(gridKey, JSON.stringify(gridAlbums));
+        } catch { /* storage unavailable: the grid just won't persist */ }
+    }, [gridAlbums, loadedGridKey, gridKey]);
+
     // Filter available albums based on current toggle state
     useEffect(() => {
         const custom = visibleCustomAlbums.map(toExtendedAlbum);
@@ -284,23 +310,6 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
 
             setCachedAlbums(data.albums);
             if (loadEPs) setHasLoadedEPs(true);
-
-            // Remove any grid album that isn't part of the freshly fetched list
-            // (e.g. it belonged to a different year that's no longer selected)
-            setGridAlbums(prevGrid =>
-                prevGrid.map(album => {
-                    if (!album) return null;
-                    // Hand-added albums aren't in the API response; they stay as long
-                    // as they belong to the selected year.
-                    if (album.custom) {
-                        return inPeriod(album.customYear ?? '', selectedYear) ? album : null;
-                    }
-                    const stillValid = (data.albums as ExtendedAlbum[]).some(
-                        (a) => a.name === album.name && a.artist.name === album.artist.name
-                    );
-                    return stillValid ? album : null;
-                })
-            );
 
         } catch (err) {
             setError(err instanceof Error ? err.message : 'An error occurred');
