@@ -1,0 +1,145 @@
+import { NextRequest, NextResponse } from 'next/server';
+import Database from 'better-sqlite3';
+import fs from 'fs';
+import path from 'path';
+
+// Receives pages scraped by the browser extension (see /extension) and stores
+// them in the scraper DBs, mirroring aotyScrapper/aoty_scrapper_common.py.
+// The scraper DBs are the source of truth; "sync" copies them to public/data,
+// which is where the app reads from.
+export const runtime = 'nodejs';
+
+// The extension calls this from another origin; allow it (local-only dev tool).
+const CORS = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Private-Network': 'true',
+};
+const json = (data: unknown, init?: ResponseInit) =>
+    NextResponse.json(data, { ...init, headers: CORS });
+
+export function OPTIONS() {
+    return new NextResponse(null, { status: 204, headers: CORS });
+}
+
+const MONTHS = [
+    'january', 'february', 'march', 'april', 'may', 'june',
+    'july', 'august', 'september', 'october', 'november', 'december',
+];
+const TYPES = ['lp', 'ep'] as const;
+type ScrapeType = (typeof TYPES)[number];
+
+const DB_FILE: Record<ScrapeType, string> = { lp: 'albums.db', ep: 'ep.db' };
+const SOURCE_DIR = path.join(process.cwd(), 'aotyScrapper');
+const PUBLIC_DIR = path.join(process.cwd(), 'public', 'data');
+
+function openDb(type: ScrapeType) {
+    const db = new Database(path.join(SOURCE_DIR, DB_FILE[type]));
+    db.exec(`
+        CREATE TABLE IF NOT EXISTS albums (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            album_name TEXT NOT NULL,
+            artist TEXT NOT NULL,
+            release_date TEXT NOT NULL,
+            month TEXT NOT NULL,
+            UNIQUE(album_name, artist, release_date)
+        );
+        CREATE TABLE IF NOT EXISTS scraped_months (
+            year INTEGER NOT NULL,
+            month TEXT NOT NULL,
+            last_page INTEGER NOT NULL DEFAULT 0,
+            completed INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (year, month)
+        );
+    `);
+    return db;
+}
+
+// A month can't gain releases once it's fully in the past; the current month
+// keeps changing, so it is never marked complete.
+function isMonthFinal(year: number, month: string, now = new Date()) {
+    if (year < now.getFullYear()) return true;
+    return year === now.getFullYear() && MONTHS.indexOf(month) + 1 < now.getMonth() + 1;
+}
+
+export async function GET(req: NextRequest) {
+    const now = new Date();
+    const params = req.nextUrl.searchParams;
+    const years = (params.get('years') ?? String(now.getFullYear()))
+        .split(',').map(Number).filter(y => Number.isInteger(y) && y <= now.getFullYear());
+    const types = (params.get('types') ?? 'lp,ep')
+        .split(',').filter((t): t is ScrapeType => (TYPES as readonly string[]).includes(t));
+
+    const plan: { type: ScrapeType; year: number; month: string; startPage: number }[] = [];
+    for (const type of types) {
+        const db = openDb(type);
+        try {
+            const get = db.prepare('SELECT last_page, completed FROM scraped_months WHERE year = ? AND month = ?');
+            for (const year of years) {
+                const monthCount = year === now.getFullYear() ? now.getMonth() + 1 : 12;
+                for (const month of MONTHS.slice(0, monthCount)) {
+                    const p = get.get(year, month) as { last_page: number; completed: number } | undefined;
+                    if (p?.completed) continue;
+                    plan.push({ type, year, month, startPage: p && p.last_page > 0 ? p.last_page + 1 : 1 });
+                }
+            }
+        } finally {
+            db.close();
+        }
+    }
+    return json(plan);
+}
+
+export async function POST(req: NextRequest) {
+    const body = await req.json();
+
+    if (body.sync) {
+        for (const type of TYPES) {
+            const tmp = path.join(PUBLIC_DIR, `${DB_FILE[type]}.tmp`);
+            // Fold any WAL content into the main file before copying it.
+            const db = openDb(type);
+            db.pragma('wal_checkpoint(TRUNCATE)');
+            db.close();
+            fs.copyFileSync(path.join(SOURCE_DIR, DB_FILE[type]), tmp);
+            fs.renameSync(tmp, path.join(PUBLIC_DIR, DB_FILE[type]));
+        }
+        return json({ ok: true });
+    }
+
+    const type = body.type as ScrapeType;
+    const year = Number(body.year);
+    const month = String(body.month);
+    const page = Number(body.page);
+    if (!(TYPES as readonly string[]).includes(type) || !Number.isInteger(year)
+        || !MONTHS.includes(month) || !Number.isInteger(page) || !Array.isArray(body.albums)) {
+        return json({ error: 'bad request' }, { status: 400 });
+    }
+
+    const releaseDate = `${year}-${String(MONTHS.indexOf(month) + 1).padStart(2, '0')}`;
+    const db = openDb(type);
+    try {
+        db.transaction(() => {
+            const insert = db.prepare(
+                'INSERT OR IGNORE INTO albums (album_name, artist, release_date, month) VALUES (?, ?, ?, ?)');
+            for (const a of body.albums as { album_name: string; artist: string }[]) {
+                insert.run(a.album_name, a.artist, releaseDate, month);
+            }
+            if (body.albums.length > 0) {
+                db.prepare(`
+                    INSERT INTO scraped_months (year, month, last_page, completed) VALUES (?, ?, ?, 0)
+                    ON CONFLICT(year, month) DO UPDATE SET last_page = excluded.last_page
+                `).run(year, month, page);
+            }
+            if (body.end && isMonthFinal(year, month)) {
+                db.prepare(`
+                    INSERT INTO scraped_months (year, month, last_page, completed) VALUES (?, ?, 0, 1)
+                    ON CONFLICT(year, month) DO UPDATE SET completed = 1
+                `).run(year, month);
+            }
+        })();
+    } finally {
+        db.close();
+    }
+    return json({ ok: true });
+}
