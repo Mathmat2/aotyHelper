@@ -9,18 +9,45 @@ import path from 'path';
 // which is where the app reads from.
 export const runtime = 'nodejs';
 
-// The extension calls this from another origin; allow it (local-only dev tool).
-const CORS = {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
-    'Access-Control-Allow-Private-Network': 'true',
-};
-const json = (data: unknown, init?: ResponseInit) =>
-    NextResponse.json(data, { ...init, headers: CORS });
+// This route writes to the databases, so it only answers on localhost: on a
+// deployed site (any other Host) it returns 404, as if it didn't exist.
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
-export function OPTIONS() {
-    return new NextResponse(null, { status: 204, headers: CORS });
+function hostname(host: string | null) {
+    return host ? host.replace(/:\d+$/, '').toLowerCase() : '';
+}
+
+function isLocalRequest(req: NextRequest) {
+    if (!LOCAL_HOSTS.has(hostname(req.headers.get('host')))) return false;
+    // A request from a web page must come from a local page; only the browser
+    // extension (moz-/chrome-extension:// origin) may call from elsewhere.
+    const origin = req.headers.get('origin');
+    if (!origin || origin === 'null') return true;
+    try {
+        const url = new URL(origin);
+        return url.protocol === 'moz-extension:' || url.protocol === 'chrome-extension:'
+            || LOCAL_HOSTS.has(url.hostname);
+    } catch {
+        return false;
+    }
+}
+
+// Only echo back the (already validated) caller's origin instead of '*'.
+function corsHeaders(req: NextRequest) {
+    return {
+        'Access-Control-Allow-Origin': req.headers.get('origin') ?? 'null',
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type',
+        'Access-Control-Allow-Private-Network': 'true',
+        'Vary': 'Origin',
+    };
+}
+
+const notFound = () => new NextResponse(null, { status: 404 });
+
+export function OPTIONS(req: NextRequest) {
+    if (!isLocalRequest(req)) return notFound();
+    return new NextResponse(null, { status: 204, headers: corsHeaders(req) });
 }
 
 const MONTHS = [
@@ -64,6 +91,9 @@ function isMonthFinal(year: number, month: string, now = new Date()) {
 }
 
 export async function GET(req: NextRequest) {
+    if (!isLocalRequest(req)) return notFound();
+    const json = (data: unknown, init?: ResponseInit) =>
+        NextResponse.json(data, { ...init, headers: corsHeaders(req) });
     const now = new Date();
     const params = req.nextUrl.searchParams;
     const years = (params.get('years') ?? String(now.getFullYear()))
@@ -92,6 +122,9 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+    if (!isLocalRequest(req)) return notFound();
+    const json = (data: unknown, init?: ResponseInit) =>
+        NextResponse.json(data, { ...init, headers: corsHeaders(req) });
     const body = await req.json();
 
     if (body.sync) {
