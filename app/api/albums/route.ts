@@ -309,15 +309,86 @@ function findMatch(
     return null;
 }
 
-async function getAlbumsData(username: string, includeEPs: boolean, year: string | null) {
+const MAX_PAGES = 20; // 1000 albums per page; Last.fm libraries can run past 10k albums
+const PAGE_BATCH_SIZE = 7;
+
+// Downloading a library takes most of a request, so keep it for a while:
+// switching year or decade then only has to redo the matching.
+const LIBRARY_TTL_MS = 10 * 60 * 1000;
+const MAX_CACHED_LIBRARIES = 20;
+const libraryCache = new Map<string, { at: number; library: Promise<LastfmUserTopAlbum[]> }>();
+
+async function fetchLibrary(username: string, onIncomplete: () => void): Promise<LastfmUserTopAlbum[]> {
     const client = new LastClient(api_key);
+    const firstPage = await client.user.getTopAlbumsPaginated(username, {
+        period: "overall",
+        limit: 1000,
+        page: 1
+    });
+    const albums: LastfmUserTopAlbum[] = [...firstPage.getPage(1)];
+    const totalPages = Math.min(firstPage.totalPages, MAX_PAGES);
+
+    // Helper for safe fetching with retry
+    const fetchPageSafe = async (page: number, retries = 3): Promise<LastfmUserTopAlbum[]> => {
+        try {
+            return await firstPage.fetchPage(page);
+        } catch (err) {
+            if (retries > 0) {
+                // Wait 1s before retry
+                await new Promise(resolve => setTimeout(resolve, 1000));
+                return fetchPageSafe(page, retries - 1);
+            }
+            console.error(`Failed to fetch page ${page} after retries:`, err);
+            onIncomplete();
+            return [];
+        }
+    };
+
+    for (let start = 2; start <= totalPages; start += PAGE_BATCH_SIZE) {
+        const count = Math.min(PAGE_BATCH_SIZE, totalPages - start + 1);
+        const pages = await Promise.all(Array.from({ length: count }, (_, i) => fetchPageSafe(start + i)));
+        for (const page of pages) albums.push(...page);
+    }
+    return albums;
+}
+
+function getLibrary(username: string): Promise<LastfmUserTopAlbum[]> {
+    const key = username.toLowerCase();
+    const now = Date.now();
+    for (const [k, entry] of libraryCache) {
+        if (now - entry.at >= LIBRARY_TTL_MS) libraryCache.delete(k);
+    }
+    const cached = libraryCache.get(key);
+    if (cached) return cached.library;
+
+    // Cache the promise, so simultaneous requests share one download. A failed
+    // or partial download is dropped so that the next request tries again.
+    let incomplete = false;
+    const drop = () => {
+        if (libraryCache.get(key)?.library === library) libraryCache.delete(key);
+    };
+    const library: Promise<LastfmUserTopAlbum[]> = fetchLibrary(username, () => { incomplete = true; })
+        .then(albums => {
+            if (incomplete) drop();
+            return albums;
+        }, err => {
+            drop();
+            throw err;
+        });
+    if (libraryCache.size >= MAX_CACHED_LIBRARIES) {
+        libraryCache.delete(libraryCache.keys().next().value!);
+    }
+    libraryCache.set(key, { at: now, library });
+    return library;
+}
+
+async function getAlbumsData(username: string, includeEPs: boolean, year: string | null) {
     const result: any[] = [];
     // Last.fm lists each single with its featured artists as a separate album
     // ("Joji & Yeat - X", "Joji & Don Toliver - X"), which would all match the
     // same AOTY release. Track them so only one entry per release is kept.
     const variantMeta = new Map<any, { aotyKey: string; rank: number }>();
     const exactKeys = new Set<string>();
-    const MAX_PAGES = 20; // 1000 albums per page; Last.fm libraries can run past 10k albums
 
     // Helper to process a batch of albums
     const processBatch = (albums: LastfmUserTopAlbum[]) => {
@@ -351,57 +422,7 @@ async function getAlbumsData(username: string, includeEPs: boolean, year: string
         }
     };
 
-    // First fetch to get total pages and process first page
-    const firstPage = await client.user.getTopAlbumsPaginated(username, {
-        period: "overall",
-        limit: 1000,
-        page: 1
-    });
-
-    // Process page 1 immediately
-    processBatch([...firstPage.getPage(1)]);
-
-    // Calculate remaining pages
-    const totalPages = Math.min(firstPage.totalPages, MAX_PAGES);
-
-    // Helper for safe fetching with retry
-    const fetchPageSafe = async (page: number, retries = 3): Promise<LastfmUserTopAlbum[]> => {
-        try {
-            const res = await firstPage.fetchPage(page);
-            return res;
-        } catch (err) {
-            if (retries > 0) {
-                // Wait 1s before retry
-                await new Promise(resolve => setTimeout(resolve, 1000));
-                return fetchPageSafe(page, retries - 1);
-            }
-            console.error(`Failed to fetch page ${page} after retries:`, err);
-            return [];
-        }
-    };
-
-    if (totalPages > 1) {
-        const pagesToFetch = [];
-        for (let i = 2; i <= totalPages; i++) {
-            pagesToFetch.push(i);
-        }
-
-        // Reduced parallel fetching to a smaller batch to conserve memory/connections
-        const BATCH_SIZE = 3;
-        for (let i = 0; i < pagesToFetch.length; i += BATCH_SIZE) {
-            const batch = pagesToFetch.slice(i, i + BATCH_SIZE);
-            const promises = batch.map(page => fetchPageSafe(page));
-
-            const results = await Promise.all(promises);
-
-            // Process each page as it comes in
-            results.forEach(pageAlbums => {
-                processBatch(pageAlbums);
-            });
-
-
-        }
-    }
+    processBatch(await getLibrary(username));
 
     // Drop artist-variant matches whose release is already matched directly,
     // and keep only the best-ranked of the rest per release.
