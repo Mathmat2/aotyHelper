@@ -43,3 +43,6 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 .browser_profile/
+
+# scraper working copies (public/data holds the committed ones)
+aotyScrapper/*.db

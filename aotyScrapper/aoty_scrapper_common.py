@@ -1,5 +1,6 @@
 import argparse
 import os
+import shutil
 import sqlite3
 from datetime import datetime
 from random import uniform
@@ -58,17 +59,20 @@ def fetch_page_html(url):
 
 
 def init_db(db_path):
+    # Only public/data is committed, so a fresh clone starts from that copy.
+    published = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "public", "data",
+                             os.path.basename(db_path))
+    if not os.path.exists(db_path) and os.path.exists(published):
+        shutil.copy(published, db_path)
     conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS albums (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            album_name TEXT NOT NULL,
-            artist TEXT NOT NULL,
             release_date TEXT NOT NULL,
-            month TEXT NOT NULL,
-            UNIQUE(album_name, artist, release_date)
-        )
+            artist TEXT NOT NULL,
+            album_name TEXT NOT NULL,
+            PRIMARY KEY (release_date, artist, album_name)
+        ) WITHOUT ROWID
     ''')
     # Migrate an older scraped_months schema (year, month only) that predates
     # page-level progress tracking; the table only ever held a completion
@@ -144,8 +148,8 @@ def backfill_scraped_months(cursor, conn):
     # one touched since scraping proceeds in calendar order. A later month
     # in the same year having data is good evidence the earlier one finished
     # naturally before the scraper moved on, so only those get backfilled.
-    cursor.execute("SELECT DISTINCT CAST(substr(release_date, 1, 4) AS INTEGER), month FROM albums")
-    rows = cursor.fetchall()
+    cursor.execute("SELECT DISTINCT release_date FROM albums")
+    rows = [(int(date[:4]), MONTHS[int(date[5:7]) - 1]) for (date,) in cursor.fetchall()]
 
     latest_month_index_by_year = {}
     for year, month in rows:
@@ -169,9 +173,9 @@ def page_scrapper(soup, month, year, cursor, conn):
         album_title = album.find('div', class_='albumTitle').text
 
         cursor.execute('''
-            INSERT OR IGNORE INTO albums (album_name, artist, release_date, month)
-            VALUES (?, ?, ?, ?)
-        ''', (album_title, artist_name, release_date, month))
+            INSERT OR IGNORE INTO albums (album_name, artist, release_date)
+            VALUES (?, ?, ?)
+        ''', (album_title, artist_name, release_date))
 
     conn.commit()
 

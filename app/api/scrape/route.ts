@@ -62,16 +62,18 @@ const SOURCE_DIR = path.join(process.cwd(), 'aotyScrapper');
 const PUBLIC_DIR = path.join(process.cwd(), 'public', 'data');
 
 function openDb(type: ScrapeType) {
-    const db = new Database(path.join(SOURCE_DIR, DB_FILE[type]));
+    const file = path.join(SOURCE_DIR, DB_FILE[type]);
+    // Only public/data is committed, so a fresh clone starts from that copy.
+    const published = path.join(PUBLIC_DIR, DB_FILE[type]);
+    if (!fs.existsSync(file) && fs.existsSync(published)) fs.copyFileSync(published, file);
+    const db = new Database(file);
     db.exec(`
         CREATE TABLE IF NOT EXISTS albums (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            album_name TEXT NOT NULL,
-            artist TEXT NOT NULL,
             release_date TEXT NOT NULL,
-            month TEXT NOT NULL,
-            UNIQUE(album_name, artist, release_date)
-        );
+            artist TEXT NOT NULL,
+            album_name TEXT NOT NULL,
+            PRIMARY KEY (release_date, artist, album_name)
+        ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS scraped_months (
             year INTEGER NOT NULL,
             month TEXT NOT NULL,
@@ -130,11 +132,14 @@ export async function POST(req: NextRequest) {
     if (body.sync) {
         for (const type of TYPES) {
             const tmp = path.join(PUBLIC_DIR, `${DB_FILE[type]}.tmp`);
-            // Fold any WAL content into the main file before copying it.
+            // VACUUM INTO writes a compacted copy; it refuses an existing file.
+            fs.rmSync(tmp, { force: true });
             const db = openDb(type);
-            db.pragma('wal_checkpoint(TRUNCATE)');
-            db.close();
-            fs.copyFileSync(path.join(SOURCE_DIR, DB_FILE[type]), tmp);
+            try {
+                db.prepare('VACUUM INTO ?').run(tmp);
+            } finally {
+                db.close();
+            }
             fs.renameSync(tmp, path.join(PUBLIC_DIR, DB_FILE[type]));
         }
         return json({ ok: true });
@@ -154,9 +159,9 @@ export async function POST(req: NextRequest) {
     try {
         db.transaction(() => {
             const insert = db.prepare(
-                'INSERT OR IGNORE INTO albums (album_name, artist, release_date, month) VALUES (?, ?, ?, ?)');
+                'INSERT OR IGNORE INTO albums (album_name, artist, release_date) VALUES (?, ?, ?)');
             for (const a of body.albums as { album_name: string; artist: string }[]) {
-                insert.run(a.album_name, a.artist, releaseDate, month);
+                insert.run(a.album_name, a.artist, releaseDate);
             }
             if (body.albums.length > 0) {
                 db.prepare(`

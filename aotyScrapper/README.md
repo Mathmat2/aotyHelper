@@ -7,6 +7,9 @@ SQLite databases. Both scrapers share the same crawling logic in
 - `aoty_release_scrapper.py` — LP releases → `albums.db`
 - `aoty_ep_scrapper.py` — EP releases → `ep.db`
 
+Only the copies in `public/data` are committed. The working DBs here are git-ignored and
+are recreated from `public/data` when missing.
+
 ## Setup
 
 ```bash
@@ -64,7 +67,7 @@ python3 aoty_release_scrapper.py 2024 --start-month june --start-page 3
 
 - Requests are polite: a random 1-10s delay is inserted between page requests
   (not before the first page of a month).
-- Rows are deduped in SQLite via `UNIQUE(album_name, artist, release_date)`, so
+- Rows are deduped in SQLite via `PRIMARY KEY (release_date, artist, album_name)`, so
   re-running a scrape for a year you've already scraped is safe and just fills in
   gaps (`INSERT OR IGNORE`).
 - A `scraped_months` table tracks per-month progress at the page level. On a
