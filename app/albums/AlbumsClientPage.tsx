@@ -38,6 +38,7 @@ import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { useTheme } from "next-themes";
 import AddAlbumDialog, { CustomAlbumInput } from "@/components/AddAlbumDialog";
+import { decadesOf, inPeriod } from "@/lib/period";
 
 const CUSTOM_ALBUMS_KEY = "aotyhelper.customAlbums";
 
@@ -105,7 +106,7 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
 
     // Custom albums that belong to the selected year (all of them for "All Years")
     const visibleCustomAlbums = customAlbums.filter(
-        c => selectedYear === 'all' || c.year === selectedYear
+        c => inPeriod(c.year, selectedYear)
     );
 
     const handleAddCustomAlbum = (input: CustomAlbumInput): string | null => {
@@ -241,7 +242,18 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [cachedAlbums, includeEPs, customAlbums, selectedYear]);
 
-    // Fetch albums from API
+    // Keep the URL in step with the controls, so reloading or sharing the link
+    // restores them. replaceState avoids a history entry per change.
+    useEffect(() => {
+        const params = new URLSearchParams(window.location.search);
+        params.set('limit', String(gridSize));
+        if (includeEPs) params.set('includeEPs', 'true');
+        else params.delete('includeEPs');
+        if (selectedYear !== 'all') params.set('year', selectedYear);
+        else params.delete('year');
+        window.history.replaceState(null, '', `?${params.toString()}`);
+    }, [gridSize, includeEPs, selectedYear]);
+
     // Fetch albums from API
     const fetchAlbums = useCallback(async (loadEPs: boolean) => {
         if (!username || fetchingRef.current) return;
@@ -281,7 +293,7 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
                     // Hand-added albums aren't in the API response; they stay as long
                     // as they belong to the selected year.
                     if (album.custom) {
-                        return selectedYear === 'all' || album.customYear === selectedYear ? album : null;
+                        return inPeriod(album.customYear ?? '', selectedYear) ? album : null;
                     }
                     const stillValid = (data.albums as ExtendedAlbum[]).some(
                         (a) => a.name === album.name && a.artist.name === album.artist.name
@@ -635,6 +647,9 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
                                         </SelectTrigger>
                                         <SelectContent>
                                             <SelectItem value="all">All Years</SelectItem>
+                                            {decadesOf(availableYears).map(decade => (
+                                                <SelectItem key={decade} value={decade}>{decade}</SelectItem>
+                                            ))}
                                             {availableYears.map(year => (
                                                 <SelectItem key={year} value={year}>{year}</SelectItem>
                                             ))}

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { decadesOf } from "@/lib/period";
 
 export type CustomAlbumInput = {
     name: string;
@@ -94,7 +95,7 @@ export default function AddAlbumDialog({ defaultYear, years, includeEPs, customA
                         <Label htmlFor="add-album-year">Release year</Label>
                         <select id="add-album-year" className={selectClass} value={year} onChange={(e) => setYear(e.target.value)}>
                             <option value="all">All years</option>
-                            {years.map(y => <option key={y} value={y}>{y}</option>)}
+                            {[...decadesOf(years), ...years].map(y => <option key={y} value={y}>{y}</option>)}
                         </select>
                     </div>
                     <div className="space-y-1">
@@ -125,7 +126,7 @@ export default function AddAlbumDialog({ defaultYear, years, includeEPs, customA
                             ))}
                             {results.length === 0 && (
                                 <li className="px-3 py-2 text-xs text-muted-foreground">
-                                    {searching ? "Searching..." : "No release found for that year."}
+                                    {searching ? "Searching..." : "No release found for that period."}
                                 </li>
                             )}
                         </ul>

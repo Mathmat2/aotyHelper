@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import path from 'path';
 import { NextRequest, NextResponse } from 'next/server';
+import { isPeriod, periodBounds } from '@/lib/period';
 
 const DATA_DIR = path.join(process.cwd(), 'public', 'data');
 const SOURCES = [
@@ -18,12 +19,13 @@ export async function GET(request: NextRequest) {
     const includeEPs = params.get('includeEPs') === 'true';
 
     if (q.length < 2) return NextResponse.json({ results: [] });
-    if (year && !/^\d{4}$/.test(year)) {
+    if (year && !isPeriod(year)) {
         return NextResponse.json({ error: 'invalid year' }, { status: 400 });
     }
 
     // Escape LIKE wildcards so the query is matched literally.
     const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
+    const [from, to] = periodBounds(year) ?? [null, null];
     const results: { name: string; artist: string; year: string; type: 'lp' | 'ep' }[] = [];
 
     for (const { type, file } of SOURCES) {
@@ -34,10 +36,10 @@ export async function GET(request: NextRequest) {
                 SELECT album_name, artist, substr(release_date, 1, 4) AS year
                 FROM albums
                 WHERE (album_name LIKE @like ESCAPE '\\' OR artist LIKE @like ESCAPE '\\')
-                  AND (@year IS NULL OR release_date LIKE @year || '-%')
+                  AND (@from IS NULL OR (release_date >= @from AND release_date < @to))
                 ORDER BY release_date DESC, artist, album_name
                 LIMIT ${MAX_RESULTS}
-            `).all({ like, year: year ?? null }) as { album_name: string; artist: string; year: string }[];
+            `).all({ like, from, to }) as { album_name: string; artist: string; year: string }[];
             for (const r of rows) results.push({ name: r.album_name, artist: r.artist, year: r.year, type });
         } finally {
             db.close();

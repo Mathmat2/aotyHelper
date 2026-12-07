@@ -3,6 +3,7 @@ import { LastfmUserTopAlbum } from '@musicorum/lastfm/dist/types/packages/user';
 import Database from 'better-sqlite3';
 import fs from 'fs';
 import path from 'path';
+import { isPeriod, periodBounds } from '@/lib/period';
 import { NextRequest, NextResponse } from 'next/server';
 
 const api_key = "d4a74389a07c99517bf12a4f2f11b991"
@@ -122,6 +123,16 @@ const FUZZY_AMBIGUITY_MARGIN = 0.1;
 // fallback candidates.
 const ARTIST_SEPARATORS = /\s+&\s+|\s*,\s+|\s+[x×]\s+|\s+(?:feat\.?|ft\.?|featuring|vs\.?)\s+/i;
 
+// AOTY writes non-Latin names as "青葉市子 [Ichiko Aoba]" or
+// "アダンの風 [Windswept Adan]", while Last.fm uses one or the other. Returns the
+// name plus both halves. Only splits when the first half has non-Latin letters,
+// so "Title [Live]" isn't turned into "Live".
+function nameAliases(name: string): string[] {
+    const m = name.match(/^(.*?)\s*\[([^\[\]]+)\]\s*$/);
+    if (!m || !/(?!\p{Script=Latin})\p{L}/u.test(m[1])) return [name];
+    return [name, m[1], m[2]];
+}
+
 // Compare artists on letters and digits only, so "BIG|BRAVE", "Big Brave" and
 // "Fontaines D.C." / "Fontaines DC" line up. Names made only of symbols
 // ("!!!") fall back to the lowercased text.
@@ -153,7 +164,7 @@ interface AotyIndex {
 const indexCache = new Map<string, { mtimeMs: number; index: AotyIndex }>();
 
 /**
- * Index every AOTY row of a DB (optionally restricted to a release year) by
+ * Index every AOTY row of a DB (optionally restricted to a release year or decade) by
  * artist, under both the full artist string and each collaborator in it.
  * Indexing both sides is what lets "By Storm & Injury Reserve" (Last.fm) meet
  * "By Storm" (AOTY), and the reverse.
@@ -167,18 +178,21 @@ function getAotyIndex(dbPath: string, year: string | null): AotyIndex {
     const db = new Database(dbPath, { readonly: true });
     const index: AotyIndex = { full: new Map(), parts: new Map() };
     try {
-        const rows = (year
-            ? db.prepare('SELECT album_name, artist FROM albums WHERE release_date LIKE ?').all(`${year}-%`)
+        const bounds = periodBounds(year);
+        const rows = (bounds
+            ? db.prepare('SELECT album_name, artist FROM albums WHERE release_date >= ? AND release_date < ?').all(...bounds)
             : db.prepare('SELECT album_name, artist FROM albums').all()) as AlbumRecord[];
         const add = (map: Map<string, AlbumRecord[]>, key: string, row: AlbumRecord) => {
             const list = map.get(key);
             if (list) list.push(row); else map.set(key, [row]);
         };
         for (const row of rows) {
-            add(index.full, normalizeArtist(row.artist), row);
+            for (const alias of nameAliases(row.artist)) add(index.full, normalizeArtist(alias), row);
             const collab = collabKey(row.artist);
             if (collab) add(index.full, collab, row);
-            for (const part of artistParts(row.artist)) add(index.parts, part, row);
+            for (const part of row.artist.split(ARTIST_SEPARATORS).length > 1 ? row.artist.split(ARTIST_SEPARATORS) : []) {
+                for (const alias of nameAliases(part)) add(index.parts, normalizeArtist(alias), row);
+            }
         }
     } finally {
         db.close();
@@ -206,11 +220,11 @@ function matchTitle(album: LastfmUserTopAlbum, candidates: Candidate[]): (Candid
     if (candidates.length === 0) return null;
 
     const lastfmTitleLower = album.name.toLowerCase();
-    const exact = candidates.find(c => c.row.album_name.toLowerCase() === lastfmTitleLower);
+    const exact = candidates.find(c => nameAliases(c.row.album_name).some(t => t.toLowerCase() === lastfmTitleLower));
     if (exact) return { ...exact, confidence: 'exact' };
 
     const normalizedLastfm = normalizeTitle(album.name);
-    const normalized = candidates.find(c => normalizeTitle(c.row.album_name) === normalizedLastfm);
+    const normalized = candidates.find(c => nameAliases(c.row.album_name).some(t => normalizeTitle(t) === normalizedLastfm));
     if (normalized) return { ...normalized, confidence: 'normalized' };
 
     // Conservative fuzzy fallback: token-overlap must clear a high bar, so
@@ -416,6 +430,9 @@ export async function GET(request: NextRequest) {
 
         const includeEPs = searchParams.get('includeEPs') === 'true';
         const year = searchParams.get('year');
+        if (year && !isPeriod(year)) {
+            return NextResponse.json({ error: 'Invalid year' }, { status: 400 });
+        }
 
         const albums = await getAlbumsData(username, includeEPs, year);
 

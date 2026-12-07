@@ -26,6 +26,7 @@ import { useRouter } from 'next/navigation'
 import { useEffect, useState } from "react"
 import Image from "next/image"
 import { ModeToggle } from "@/components/mode-toggle"
+import { decadesOf } from "@/lib/period"
 
 const FormSchema = z.object({
   username: z.string().min(2, {
@@ -141,7 +142,7 @@ export default function Home() {
               name="year"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>Release Year</FormLabel>
+                  <FormLabel>Release Year or Decade</FormLabel>
                   <Select onValueChange={field.onChange} defaultValue={field.value}>
                     <FormControl>
                       <SelectTrigger>
@@ -150,6 +151,9 @@ export default function Home() {
                     </FormControl>
                     <SelectContent>
                       <SelectItem value="all">All Years</SelectItem>
+                      {decadesOf(availableYears).map(decade => (
+                        <SelectItem key={decade} value={decade}>{decade}</SelectItem>
+                      ))}
                       {availableYears.map(year => (
                         <SelectItem key={year} value={year}>{year}</SelectItem>
                       ))}
