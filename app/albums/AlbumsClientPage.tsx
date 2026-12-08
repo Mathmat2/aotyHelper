@@ -412,12 +412,18 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
         try {
             const res = await fetch(`/api/cover?${new URLSearchParams({ artist, album: name })}`);
             const url = res.ok ? (await res.json()).url : null;
-            if (!url) return;
-            setGridAlbums(prev => prev.map(a =>
-                a && !a.images?.length && a.name === name && a.artist.name === artist
-                    ? { ...a, images: [{ url }] } as ExtendedAlbum
-                    : a));
+            if (url) applyCover(name, artist, url);
         } catch { /* stays without a cover */ }
+    };
+
+    // Keep a looked-up cover on the album, wherever it is
+    const applyCover = (name: string, artist: string, url: string) => {
+        const apply = <T extends ExtendedAlbum | null>(a: T): T =>
+            a && !a.images?.[a.images.length - 1]?.url && a.name === name && a.artist.name === artist
+                ? { ...a, images: [{ url }] } as unknown as T
+                : a;
+        setCachedAlbums(prev => prev.map(apply));
+        setGridAlbums(prev => prev.map(apply));
     };
 
     const handleDragEnd = (event: DragEndEvent) => {
@@ -630,6 +636,7 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
                     {/* Right Side: Scrollable List (Filtered) */}
                     <AlbumList albums={filteredAvailableAlbums} width={sidebarWidth} mobileHeight={`${mobileListHeight}vh`} isDesktop={isDesktop}
                         onLoadMore={!username && hasMore ? loadMore : undefined} loadingMore={loadingMore}
+                        onCover={username ? applyCover : undefined}
                         database={username ? undefined : {
                             year: selectedYear,
                             includeEPs,

@@ -14,6 +14,8 @@ interface AlbumListProps {
     isDesktop?: boolean;
     onLoadMore?: () => void; // set when there are further albums to fetch
     loadingMore?: boolean;
+    // Set to look up the cover of any listed album that came without one
+    onCover?: (name: string, artist: string, url: string) => void;
     // Set to make the search box cover the whole database, not just the list
     database?: { year: string; includeEPs: boolean; exclude: { name: string; artist: string }[] };
 }
@@ -24,7 +26,7 @@ const SEARCH_COVERS = 4;
 
 const albumKey = (name: string, artist: string) => `${name.toLowerCase()}\n${artist.toLowerCase()}`;
 
-export default function AlbumList({ albums, width = 300, mobileHeight = "40vh", isDesktop = true, onLoadMore, loadingMore = false, database }: AlbumListProps) {
+export default function AlbumList({ albums, width = 300, mobileHeight = "40vh", isDesktop = true, onLoadMore, loadingMore = false, database, onCover }: AlbumListProps) {
     const { setNodeRef } = useDroppable({
         id: 'album-list'
     });
@@ -124,6 +126,32 @@ export default function AlbumList({ albums, width = 300, mobileHeight = "40vh", 
 
     const visibleAlbums = filteredAlbums.slice(0, visibleCount);
 
+    // Only the albums on screen, as the list grows by scrolling
+    const missing = JSON.stringify(!onCover ? [] : visibleAlbums
+        .filter(a => !a.images?.[a.images.length - 1]?.url)
+        .map(a => [a.name, a.artist.name]));
+    const lookedUp = useRef(new Set<string>());
+    useEffect(() => {
+        const queue = (JSON.parse(missing) as [string, string][])
+            .filter(([name, artist]) => !lookedUp.current.has(albumKey(name, artist)));
+        queue.forEach(([name, artist]) => lookedUp.current.add(albumKey(name, artist)));
+        // A few at a time, to stay within Last.fm's request limit
+        const worker = async () => {
+            for (let next = queue.shift(); next; next = queue.shift()) {
+                const [name, artist] = next;
+                try {
+                    const res = await fetch(`/api/cover?${new URLSearchParams({ artist, album: name })}`);
+                    const url = res.ok ? (await res.json()).url : null;
+                    if (url) onCover?.(name, artist, url);
+                } catch {
+                    lookedUp.current.delete(albumKey(name, artist)); // may be retried
+                }
+            }
+        };
+        for (let i = 0; i < 4; i++) worker();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [missing]);
+
     return (
         <div
             className="w-full md:h-full border-t md:border-t-0 md:border-l border-border flex flex-col bg-background flex-shrink-0 transition-opacity duration-0 ease-linear"
@@ -151,7 +179,7 @@ export default function AlbumList({ albums, width = 300, mobileHeight = "40vh", 
             </div>
             <div
                 ref={setNodeRef}
-                className="flex-1 overflow-y-auto p-4 grid grid-cols-[repeat(auto-fill,minmax(110px,1fr))] gap-2"
+                className="flex-1 overflow-y-auto p-4 grid grid-cols-[repeat(auto-fill,minmax(110px,1fr))] content-start gap-2"
                 onScroll={handleScroll}
             >
                 {visibleAlbums.map((album, index) => (

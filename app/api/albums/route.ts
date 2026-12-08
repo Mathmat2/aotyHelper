@@ -329,10 +329,17 @@ async function fetchLibrary(username: string, onIncomplete: () => void): Promise
     const albums: LastfmUserTopAlbum[] = [...firstPage.getPage(1)];
     const totalPages = Math.min(firstPage.totalPages, MAX_PAGES);
 
+    // Last.fm sometimes answers a page with nearly every cover blank
+    const lostCovers = (page: LastfmUserTopAlbum[]) =>
+        page.filter(a => !a.images?.[a.images.length - 1]?.url).length > page.length * 0.8;
+
     // Helper for safe fetching with retry
     const fetchPageSafe = async (page: number, retries = 3): Promise<LastfmUserTopAlbum[]> => {
         try {
-            return await firstPage.fetchPage(page);
+            const result = await firstPage.fetchPage(page);
+            // One more try; the browser looks up whatever is still missing
+            if (retries === 3 && lostCovers(result)) return fetchPageSafe(page, retries - 1);
+            return result;
         } catch (err) {
             if (retries > 0) {
                 // Wait 1s before retry
