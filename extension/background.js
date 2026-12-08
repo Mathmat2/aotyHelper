@@ -13,8 +13,10 @@ browser.runtime.onMessage.addListener(async (msg) => {
   let res, lastError;
   for (const API of APIS) {
     try {
-      res = msg.op === "plan"
-        ? await fetch(`${API}?years=${msg.years}&types=${msg.types}`)
+      const query = msg.op === "status" ? "status=1"
+        : msg.op === "plan" ? `years=${msg.years}&types=${msg.types}` : null;
+      res = query
+        ? await fetch(`${API}?${query}`)
         : await fetch(API, {
             method: "POST",
             headers: { "Content-Type": "application/json" },

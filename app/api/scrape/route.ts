@@ -107,12 +107,41 @@ function isMonthFinal(year: number, month: string, now = new Date()) {
     return year === now.getFullYear() && MONTHS.indexOf(month) + 1 < now.getMonth() + 1;
 }
 
+const FIRST_YEAR = 2000;
+
+// How much of each year is already scraped, for the extension's year picker
+function yearStatus(now: Date) {
+    const years = Array.from({ length: now.getFullYear() - FIRST_YEAR + 1 }, (_, i) => {
+        const year = now.getFullYear() - i;
+        // 12 months for albums and for EPs; fewer so far this year
+        const total = TYPES.length * (year === now.getFullYear() ? now.getMonth() : 12);
+        return { year, done: 0, total, ranked: true };
+    });
+    for (const type of TYPES) {
+        const db = openDb(type);
+        try {
+            const months = db.prepare(
+                `SELECT year, COUNT(*) AS n FROM scraped_months WHERE completed = 1 AND month != ? GROUP BY year`
+            ).all(POPULAR) as { year: number; n: number }[];
+            const ranked = new Set((db.prepare('SELECT DISTINCT year FROM popularity').all() as { year: number }[]).map(r => r.year));
+            for (const y of years) {
+                y.done += months.find(m => m.year === y.year)?.n ?? 0;
+                if (!ranked.has(y.year)) y.ranked = false;
+            }
+        } finally {
+            db.close();
+        }
+    }
+    return years;
+}
+
 export async function GET(req: NextRequest) {
     if (!isLocalRequest(req)) return notFound();
     const json = (data: unknown, init?: ResponseInit) =>
         NextResponse.json(data, { ...init, headers: corsHeaders(req) });
     const now = new Date();
     const params = req.nextUrl.searchParams;
+    if (params.has('status')) return json(yearStatus(now));
     const years = (params.get('years') ?? String(now.getFullYear()))
         .split(',').map(Number).filter(y => Number.isInteger(y) && y <= now.getFullYear());
     const types = (params.get('types') ?? 'lp,ep')
