@@ -3,10 +3,11 @@ import { LastfmUserTopAlbum } from '@musicorum/lastfm/dist/types/packages/user';
 import Database from 'better-sqlite3';
 import fs from 'fs';
 import path from 'path';
+import { LASTFM_API_KEY } from '@/lib/lastfm';
 import { isPeriod, periodBounds } from '@/lib/period';
 import { NextRequest, NextResponse } from 'next/server';
 
-const api_key = "d4a74389a07c99517bf12a4f2f11b991"
+const api_key = LASTFM_API_KEY;
 
 // Database paths - now in public/data directory
 const ALBUMS_DB_PATH = path.join(process.cwd(), 'public', 'data', 'albums.db');

@@ -29,12 +29,14 @@ import { ModeToggle } from "@/components/mode-toggle"
 import { decadesOf } from "@/lib/period"
 
 const FormSchema = z.object({
-  username: z.string().min(2, {
-    message: "Username must be at least 2 characters.",
-  }),
+  source: z.enum(["lastfm", "aoty"]),
+  username: z.string(),
   limit: z.string(),
   includeEPs: z.boolean(),
   year: z.string(),
+}).refine(data => data.source === "aoty" || data.username.trim().length >= 2, {
+  message: "Username must be at least 2 characters.",
+  path: ["username"],
 })
 
 export default function Home() {
@@ -51,6 +53,7 @@ export default function Home() {
   const form = useForm<z.infer<typeof FormSchema>>({
     resolver: zodResolver(FormSchema),
     defaultValues: {
+      source: "lastfm",
       username: "",
       limit: "9",
       includeEPs: false,
@@ -60,9 +63,13 @@ export default function Home() {
 
   function onSubmit(data: z.infer<typeof FormSchema>) {
     const params = new URLSearchParams({
-      username: data.username,
       limit: data.limit,
     });
+
+    // No username means "AOTY popularity" on the albums page
+    if (data.source === "lastfm") {
+      params.append('username', data.username.trim());
+    }
 
     if (data.includeEPs) {
       params.append('includeEPs', 'true');
@@ -98,6 +105,27 @@ export default function Home() {
           <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
             <FormField
               control={form.control}
+              name="source"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Albums from</FormLabel>
+                  <Select onValueChange={field.onChange} defaultValue={field.value}>
+                    <FormControl>
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                    </FormControl>
+                    <SelectContent>
+                      <SelectItem value="lastfm">My Last.fm listening</SelectItem>
+                      <SelectItem value="aoty">AOTY popularity (no account)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </FormItem>
+              )}
+            />
+
+            {form.watch("source") === "lastfm" && <FormField
+              control={form.control}
               name="username"
               render={({ field }) => (
                 <FormItem>
@@ -108,7 +136,7 @@ export default function Home() {
                   <FormMessage />
                 </FormItem>
               )}
-            />
+            />}
 
             <FormField
               control={form.control}

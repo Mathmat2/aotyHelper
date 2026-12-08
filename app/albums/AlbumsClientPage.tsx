@@ -25,7 +25,7 @@ import {
     pointerWithin,
 } from "@dnd-kit/core";
 import { snapCenterToCursor } from "@dnd-kit/modifiers";
-import DraggableAlbumCard from "@/components/DraggableAlbumCard";
+import DraggableAlbumCard, { RemoveCustomAlbumContext } from "@/components/DraggableAlbumCard";
 import {
     Select,
     SelectContent,
@@ -121,6 +121,13 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
     const handleRemoveCustomAlbum = (input: CustomAlbumInput) => {
         setCustomAlbums(prev => prev.filter(c => !(c.year === input.year && sameAlbum(c, input))));
         setGridAlbums(prev => prev.map(a => (a?.custom && sameAlbum({ name: a.name, artist: a.artist.name }, input)) ? null : a));
+    };
+
+    const removeCustomByName = (name: string, artist: string) => {
+        if (!window.confirm(`Delete "${name}" by ${artist}, which you added?`)) return;
+        customAlbums
+            .filter(c => sameAlbum(c, { name, artist }))
+            .forEach(handleRemoveCustomAlbum);
     };
 
     // Grid state
@@ -240,6 +247,11 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
             const parsed = JSON.parse(localStorage.getItem(gridKey) ?? '[]');
             if (Array.isArray(parsed)) saved = parsed;
         } catch { /* unavailable or corrupt storage: start empty */ }
+        // Drop hand-added albums that were deleted while another grid was open
+        try {
+            const custom: CustomAlbumInput[] = JSON.parse(localStorage.getItem(CUSTOM_ALBUMS_KEY) ?? '[]');
+            saved = saved.map(a => a?.custom && !custom.some(c => sameAlbum(c, { name: a.name, artist: a.artist.name })) ? null : a);
+        } catch { /* keep the grid as it is */ }
         // Grow back to the saved size rather than cutting off placed albums
         const size = saved.slice(gridSize).some(Boolean) ? saved.length : gridSize;
         setGridSize(size);
@@ -282,15 +294,14 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
 
     // Fetch albums from API
     const fetchAlbums = useCallback(async (loadEPs: boolean) => {
-        if (!username || fetchingRef.current) return;
+        if (fetchingRef.current) return;
 
         try {
             fetchingRef.current = true;
             setLoading(true);
             setError(null);
-            const params = new URLSearchParams({
-                username: username,
-            });
+            // Without a username, list the period's releases by AOTY popularity
+            const params = new URLSearchParams(username ? { username } : {});
 
             // Only request EPs if explicitly asked
             params.append('includeEPs', loadEPs.toString());
@@ -300,7 +311,7 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
                 params.append('year', selectedYear);
             }
 
-            const response = await fetch(`/api/albums?${params.toString()}`);
+            const response = await fetch(`${username ? '/api/albums' : '/api/popular'}?${params.toString()}`);
 
             if (!response.ok) {
                 throw new Error('Failed to fetch albums');
@@ -309,6 +320,7 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
             const data = await response.json();
 
             setCachedAlbums(data.albums);
+            setHasMore(!!data.hasMore);
             if (loadEPs) setHasLoadedEPs(true);
 
         } catch (err) {
@@ -318,6 +330,33 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
             fetchingRef.current = false;
         }
     }, [username, selectedYear]);
+
+    // AOTY popularity comes in batches; this appends the next one
+    const [hasMore, setHasMore] = useState(false);
+    const [loadingMore, setLoadingMore] = useState(false);
+    const periodRef = useRef(selectedYear);
+    periodRef.current = selectedYear;
+
+    const loadMore = async () => {
+        const period = selectedYear;
+        setLoadingMore(true);
+        try {
+            // Same EP setting as the list being extended, so the offset lines up
+            const params = new URLSearchParams({ includeEPs: String(hasLoadedEPs), offset: String(cachedAlbums.length) });
+            if (period !== 'all') params.set('year', period);
+            const response = await fetch(`/api/popular?${params}`);
+            if (!response.ok) throw new Error('Failed to fetch albums');
+            const data = await response.json();
+            if (periodRef.current !== period) return; // the period changed meanwhile
+            setCachedAlbums(prev => [...prev, ...data.albums]);
+            setHasMore(data.hasMore);
+        } catch (err) {
+            console.error('Failed to load more albums:', err);
+            alert('Could not load more albums. Please try again.');
+        } finally {
+            setLoadingMore(false);
+        }
+    };
 
     // Initial fetch on username or year change
     useEffect(() => {
@@ -369,6 +408,18 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
         }
     };
 
+    const fillCover = async (name: string, artist: string) => {
+        try {
+            const res = await fetch(`/api/cover?${new URLSearchParams({ artist, album: name })}`);
+            const url = res.ok ? (await res.json()).url : null;
+            if (!url) return;
+            setGridAlbums(prev => prev.map(a =>
+                a && !a.images?.length && a.name === name && a.artist.name === artist
+                    ? { ...a, images: [{ url }] } as ExtendedAlbum
+                    : a));
+        } catch { /* stays without a cover */ }
+    };
+
     const handleDragEnd = (event: DragEndEvent) => {
         const { active, over } = event;
         setActiveAlbum(null);
@@ -391,6 +442,11 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
             const draggedAlbum = activeData?.album as ExtendedAlbum;
 
             if (!draggedAlbum) return;
+
+            // Most database search results have no cover yet: fetch it now
+            if (!username && sourceSource === 'list' && !draggedAlbum.images?.length) {
+                fillCover(draggedAlbum.name, draggedAlbum.artist.name);
+            }
 
             setGridAlbums((prev) => {
                 const newGrid = [...prev];
@@ -479,6 +535,7 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
             )}
 
             {!loading && !error && (
+                <RemoveCustomAlbumContext.Provider value={removeCustomByName}>
                 <DndContext
                     sensors={sensors}
                     onDragStart={handleDragStart}
@@ -571,7 +628,13 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
                     </div>
 
                     {/* Right Side: Scrollable List (Filtered) */}
-                    <AlbumList albums={filteredAvailableAlbums} width={sidebarWidth} mobileHeight={`${mobileListHeight}vh`} isDesktop={isDesktop} />
+                    <AlbumList albums={filteredAvailableAlbums} width={sidebarWidth} mobileHeight={`${mobileListHeight}vh`} isDesktop={isDesktop}
+                        onLoadMore={!username && hasMore ? loadMore : undefined} loadingMore={loadingMore}
+                        database={username ? undefined : {
+                            year: selectedYear,
+                            includeEPs,
+                            exclude: gridAlbums.flatMap(a => a ? [{ name: a.name, artist: a.artist.name }] : []),
+                        }} />
 
                     <DragOverlay zIndex={9999} dropAnimation={null} modifiers={[snapCenterToCursor]}>
                         {activeAlbum ? (
@@ -587,6 +650,7 @@ export default function AlbumsClientPage({ username, limit: initialLimit = 9, in
                         ) : null}
                     </DragOverlay>
                 </DndContext>
+                </RemoveCustomAlbumContext.Provider>
             )}
 
             {showExportDialog && (

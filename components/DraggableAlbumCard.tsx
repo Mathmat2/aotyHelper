@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { createContext, useContext, useState } from "react";
 import { useDraggable } from "@dnd-kit/core";
 import Image from "next/image";
 import { LastfmUserTopAlbum } from "@musicorum/lastfm/dist/types/packages/user";
@@ -17,7 +17,11 @@ interface DraggableAlbumCardProps {
     priority?: boolean;
 }
 
+// Provided by the page: deletes an album the user added by hand
+export const RemoveCustomAlbumContext = createContext<((name: string, artist: string) => void) | null>(null);
+
 export default function DraggableAlbumCard({ album, index, coverOnly = false, id, priority = false }: DraggableAlbumCardProps) {
+    const removeCustom = useContext(RemoveCustomAlbumContext);
     const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
         id: id,
         data: { album, index, source: coverOnly ? 'grid' : 'list' } // Pass data for drag events
@@ -52,10 +56,25 @@ export default function DraggableAlbumCard({ album, index, coverOnly = false, id
                 coverOnly
                     ? `relative w-full h-full overflow-hidden group touch-manipulation select-none
                    ${isDragging ? "opacity-30" : ""}`
-                    : `flex flex-col items-center p-2 bg-card rounded-md border border-border shadow-sm touch-manipulation select-none
+                    : `relative flex flex-col items-center p-2 bg-card rounded-md border border-border shadow-sm touch-manipulation select-none
                    ${isDragging ? "opacity-30" : "hover:bg-muted/50"}`
             }
         >
+            {album.custom && removeCustom && (
+                <button
+                    type="button"
+                    className="absolute top-1 right-1 bg-blue-500/90 hover:bg-red-600 text-white text-xs font-bold w-5 h-5 flex items-center justify-center rounded-full z-20 cursor-pointer"
+                    title="Added by you. Click to delete"
+                    aria-label={`Delete ${album.name}`}
+                    // Keep a press on the button from starting a drag
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onTouchStart={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => e.stopPropagation()}
+                    onClick={() => removeCustom(album.name, album.artist.name)}
+                >
+                    ×
+                </button>
+            )}
             {coverOnly ? (
                 // Cover Only Mode
                 <>
@@ -77,14 +96,6 @@ export default function DraggableAlbumCard({ album, index, coverOnly = false, id
                             ~
                         </div>
                     )}
-                    {album.custom && (
-                        <div
-                            className="absolute top-1 right-1 bg-blue-500/90 text-white text-[10px] font-bold w-4 h-4 flex items-center justify-center rounded-full z-10"
-                            title="Added by you"
-                        >
-                            +
-                        </div>
-                    )}
                     {/* Hover Overlay Info */}
                     <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center p-2 text-center pointer-events-none">
                         <div>
@@ -104,14 +115,6 @@ export default function DraggableAlbumCard({ album, index, coverOnly = false, id
                             <Image src={imageUrl} alt={album.name} fill className="object-cover" sizes="96px" priority={priority} unoptimized onError={() => setFailedUrl(coverUrl)} />
                         ) : (
                             <div className="w-full h-full bg-muted flex items-center justify-center text-muted-foreground text-xs">No Image</div>
-                        )}
-                        {album.custom && (
-                            <div
-                                className="absolute top-1 right-1 bg-blue-500/90 text-white text-[10px] font-bold w-4 h-4 flex items-center justify-center rounded-full z-10"
-                                title="Added by you"
-                            >
-                                +
-                            </div>
                         )}
                         {isUncertainMatch && (
                             <div

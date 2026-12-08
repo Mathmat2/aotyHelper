@@ -32,20 +32,40 @@ async function pageFetch(url) {
   };
 }
 
+// Covers are lazy-loaded, so the real address is usually in data-src
+function coverUrl(el) {
+  const img = el.querySelector("img");
+  const url = img?.getAttribute("data-src") || img?.getAttribute("src") || "";
+  return url.startsWith("https://") ? url : null;
+}
+
+// Number of user ratings, shown as "(1,234)" or "(12k)" beside the user score
+function ratingCount(el) {
+  const row = [...el.querySelectorAll(".ratingRow")].find((r) => /user/i.test(r.textContent));
+  const match = row?.textContent.match(/\(\s*([\d.,]+)\s*(k?)\s*\)/i);
+  if (!match) return null;
+  return Math.round(Number(match[1].replace(/,/g, "")) * (match[2] ? 1000 : 1));
+}
+
 function parsePage(html) {
   const doc = new DOMParser().parseFromString(html, "text/html");
   const albums = [...doc.querySelectorAll("div.albumBlock")].map((el) => ({
     artist: el.querySelector("div.artistTitle")?.textContent ?? "",
     album_name: el.querySelector("div.albumTitle")?.textContent ?? "",
+    image_url: coverUrl(el),
+    ratings: ratingCount(el),
   })).filter((a) => a.artist && a.album_name);
   return { albums, end: !!doc.querySelector("div.large-font"), title: doc.title };
 }
 
 async function scrapeMonth(task, state) {
+  const popular = task.month === "popularity";
+  let previousPage = "";
   const num = String(["january","february","march","april","may","june","july","august",
     "september","october","november","december"].indexOf(task.month) + 1).padStart(2, "0");
   for (let page = task.startPage; !state.stop; page++) {
-    const url = `${location.origin}/${task.year}/releases/${task.month}-${num}/${page}/?type=${task.type}`;
+    const path = popular ? "" : `${task.month}-${num}/`;
+    const url = `${location.origin}/${task.year}/releases/${path}${page}/?type=${task.type}`;
     let res, html, parsed;
     // Cloudflare sometimes throttles a burst: back off and retry before giving up.
     for (let attempt = 0; ; attempt++) {
@@ -68,6 +88,14 @@ async function scrapeMonth(task, state) {
     if (!parsed.end && parsed.albums.length === 0) {
       throw new Error(`Unexpected empty page at ${url}; stopping so nothing wrong is recorded.`);
     }
+    if (popular) {
+      // If the site ignored the page number, don't store page 1 several times
+      const names = parsed.albums.map((a) => a.artist + a.album_name).join("|");
+      if (names && names === previousPage) {
+        throw new Error(`${url} returned the same albums as the page before.`);
+      }
+      previousPage = names;
+    }
     await browser.runtime.sendMessage({
       op: "store",
       body: { type: task.type, year: task.year, month: task.month, page, albums: parsed.albums, end: parsed.end },
@@ -76,7 +104,7 @@ async function scrapeMonth(task, state) {
     state.current[task.type + task.month + task.year] = `${task.type} ${task.month} ${task.year} p${page}`;
     log(`Scraping... ${state.pages} pages saved, ${state.remaining} month(s) left\n` +
       Object.values(state.current).join("\n"));
-    if (parsed.end) return;
+    if (parsed.end || (task.maxPages && page >= task.maxPages)) return;
     await pause();
   }
 }

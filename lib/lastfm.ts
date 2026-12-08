@@ -1,0 +1,1 @@
+export const LASTFM_API_KEY = "d4a74389a07c99517bf12a4f2f11b991";

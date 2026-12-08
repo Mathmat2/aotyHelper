@@ -62,15 +62,27 @@ export default function AddAlbumDialog({ defaultYear, years, includeEPs, customA
         };
     }, [query, year, includeEPs]);
 
-    const pick = (r: SearchResult) => {
+    const [adding, setAdding] = useState(false);
+
+    const pick = async (r: SearchResult) => {
+        if (adding) return;
+        setAdding(true);
         setError(null);
         setAdded(null);
-        const problem = onAdd({ ...r, imageUrl: imageUrl.trim() || null });
+        let cover = imageUrl.trim() || null;
+        if (!cover) {
+            try {
+                const res = await fetch(`/api/cover?${new URLSearchParams({ artist: r.artist, album: r.name })}`);
+                if (res.ok) cover = (await res.json()).url;
+            } catch { /* no cover: add the album without one */ }
+        }
+        setAdding(false);
+        const problem = onAdd({ ...r, imageUrl: cover });
         if (problem) {
             setError(problem);
             return;
         }
-        setAdded(`Added "${r.name}" by ${r.artist}.`);
+        setAdded(`Added "${r.name}" by ${r.artist}${cover ? '' : ' (no cover found)'}.`);
         setImageUrl("");
     };
 
@@ -103,10 +115,11 @@ export default function AddAlbumDialog({ defaultYear, years, includeEPs, customA
                         <Input id="add-album-search" placeholder="Type at least 2 letters..." value={query} onChange={(e) => setQuery(e.target.value)} autoFocus />
                     </div>
                     <div className="space-y-1">
-                        <Label htmlFor="add-album-image">Cover image URL (optional, applied to the next album you add)</Label>
+                        <Label htmlFor="add-album-image">Cover image URL (optional; otherwise looked up on Last.fm)</Label>
                         <Input id="add-album-image" placeholder="https://..." value={imageUrl} onChange={(e) => setImageUrl(e.target.value)} />
                     </div>
 
+                    {adding && <p className="text-sm text-muted-foreground">Adding...</p>}
                     {error && <p className="text-sm text-destructive">{error}</p>}
                     {added && <p className="text-sm text-green-600 dark:text-green-400">{added}</p>}
 

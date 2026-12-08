@@ -57,6 +57,11 @@ const MONTHS = [
 const TYPES = ['lp', 'ep'] as const;
 type ScrapeType = (typeof TYPES)[number];
 
+// Pages of each year's popularity ranking to keep; progress is recorded in
+// scraped_months under this name.
+const POPULAR_PAGES = 5;
+const POPULAR = 'popularity';
+
 const DB_FILE: Record<ScrapeType, string> = { lp: 'albums.db', ep: 'ep.db' };
 const SOURCE_DIR = path.join(process.cwd(), 'aotyScrapper');
 const PUBLIC_DIR = path.join(process.cwd(), 'public', 'data');
@@ -73,6 +78,16 @@ function openDb(type: ScrapeType) {
             artist TEXT NOT NULL,
             album_name TEXT NOT NULL,
             PRIMARY KEY (release_date, artist, album_name)
+        ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS popularity (
+            year INTEGER NOT NULL,
+            page INTEGER NOT NULL,
+            position INTEGER NOT NULL,
+            artist TEXT NOT NULL,
+            album_name TEXT NOT NULL,
+            image_url TEXT,
+            ratings INTEGER,
+            PRIMARY KEY (year, page, position)
         ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS scraped_months (
             year INTEGER NOT NULL,
@@ -103,12 +118,18 @@ export async function GET(req: NextRequest) {
     const types = (params.get('types') ?? 'lp,ep')
         .split(',').filter((t): t is ScrapeType => (TYPES as readonly string[]).includes(t));
 
-    const plan: { type: ScrapeType; year: number; month: string; startPage: number }[] = [];
+    const plan: { type: ScrapeType; year: number; month: string; startPage: number; maxPages?: number }[] = [];
     for (const type of types) {
         const db = openDb(type);
         try {
             const get = db.prepare('SELECT last_page, completed FROM scraped_months WHERE year = ? AND month = ?');
             for (const year of years) {
+                // First, as it's quick. A past year's ranking is fetched once;
+                // the current year's is refreshed on every run.
+                const ranked = get.get(year, POPULAR) as { completed: number } | undefined;
+                if (!ranked?.completed) {
+                    plan.push({ type, year, month: POPULAR, startPage: 1, maxPages: POPULAR_PAGES });
+                }
                 const monthCount = year === now.getFullYear() ? now.getMonth() + 1 : 12;
                 for (const month of MONTHS.slice(0, monthCount)) {
                     const p = get.get(year, month) as { last_page: number; completed: number } | undefined;
@@ -121,6 +142,36 @@ export async function GET(req: NextRequest) {
         }
     }
     return json(plan);
+}
+
+interface ScrapedAlbum {
+    album_name: string;
+    artist: string;
+    image_url?: string | null;
+    ratings?: number | null;
+}
+
+// Replaces one page of a year's ranking
+function storePopular(type: ScrapeType, year: number, page: number, albums: ScrapedAlbum[], done: boolean) {
+    const db = openDb(type);
+    try {
+        db.transaction(() => {
+            if (albums.length > 0) {
+                db.prepare('DELETE FROM popularity WHERE year = ? AND page = ?').run(year, page);
+                const insert = db.prepare('INSERT INTO popularity VALUES (?, ?, ?, ?, ?, ?, ?)');
+                albums.forEach((a, i) =>
+                    insert.run(year, page, i, a.artist, a.album_name, a.image_url ?? null, a.ratings ?? null));
+            }
+            if (done && year < new Date().getFullYear()) {
+                db.prepare(`
+                    INSERT INTO scraped_months (year, month, last_page, completed) VALUES (?, ?, 0, 1)
+                    ON CONFLICT(year, month) DO UPDATE SET completed = 1
+                `).run(year, POPULAR);
+            }
+        })();
+    } finally {
+        db.close();
+    }
 }
 
 export async function POST(req: NextRequest) {
@@ -150,8 +201,13 @@ export async function POST(req: NextRequest) {
     const month = String(body.month);
     const page = Number(body.page);
     if (!(TYPES as readonly string[]).includes(type) || !Number.isInteger(year)
-        || !MONTHS.includes(month) || !Number.isInteger(page) || !Array.isArray(body.albums)) {
+        || !(MONTHS.includes(month) || month === POPULAR) || !Number.isInteger(page) || !Array.isArray(body.albums)) {
         return json({ error: 'bad request' }, { status: 400 });
+    }
+
+    if (month === POPULAR) {
+        storePopular(type, year, page, body.albums, !!body.end || page >= POPULAR_PAGES);
+        return json({ ok: true });
     }
 
     const releaseDate = `${year}-${String(MONTHS.indexOf(month) + 1).padStart(2, '0')}`;
